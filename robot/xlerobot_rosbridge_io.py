@@ -123,9 +123,10 @@ def clamp(value: float, low: float, high: float) -> float:
 
 def vector3(msg: dict[str, Any], key: str, axis: str) -> float:
     try:
-        return float(msg.get(key, {}).get(axis, 0.0))
+        value = float(msg.get(key, {}).get(axis, 0.0))
     except (TypeError, ValueError):
         return 0.0
+    return value if math.isfinite(value) else 0.0
 
 
 def extend_pythonpath_from_env() -> None:
