@@ -1,0 +1,18 @@
+xlerobot_cmd_vel_zmq_bridge:
+  ros__parameters:
+    remote_ip: "127.0.0.1"
+    command_port: 5555
+    observation_port: 5556
+    cmd_vel_topic: "/xlerobot/cmd_vel"
+    odom_topic: "/xlerobot/odom"
+    odom_frame_id: "odom"
+    base_frame_id: "base_link"
+    publish_tf: true
+    publish_images: true
+    camera_keys: ["front", "wrist"]
+    command_rate_hz: 20.0
+    observation_rate_hz: 30.0
+    command_timeout_s: 0.5
+    max_linear_x: 0.30
+    max_linear_y: 0.30
+    max_angular_z: 1.57

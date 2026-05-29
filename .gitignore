@@ -1,0 +1,13 @@
+# Runtime output
+logs/
+*.log
+
+# Python cache/artifacts
+__pycache__/
+*.py[cod]
+
+# Local backup files
+*.bak.*
+
+# Machine-specific robot configuration
+robot/xlerobot_robot_io.env

@@ -1,0 +1,11 @@
+name: indoory_pi_bridge
+channels:
+  - conda-forge
+dependencies:
+  - python>=3.10
+  - pyzmq
+  - opencv
+  - pyserial
+  - pip
+  - pip:
+      - rplidar-roboticia
