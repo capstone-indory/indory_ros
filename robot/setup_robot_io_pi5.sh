@@ -82,6 +82,7 @@ case "$LEROBOT_INSTALL_MODE" in
     exit 2
     ;;
 esac
+PIP_NO_CACHE_DIR=1 python -m pip install pyzmq msgpack
 
 cd "$ROOT"
 if [[ ! -f robot/xlerobot_robot_io.env ]]; then

@@ -102,6 +102,29 @@ ros2 launch indoory_xlerobot_bridge isaac_bridge.launch.py sim_host:=<isaac-host
 
 `command_schema:=auto`가 기본값이라 시작 시 RPC `fleet_info`로 `xlerobot_v1`/`xlerobot_v1.1`을 맞춥니다. Isaac 서버가 VR mode로 떠 있으면 v1.1 metadata(`source_id`, `source_role`, `priority`, `lease_ms`)를 함께 보냅니다.
 
+### Pi hardware -> indory_isaac_sim client compatibility
+
+라즈베리파이에서 ROS 2 없이 실제 하드웨어 스캔을 `indory_isaac_sim`
+클라이언트/WebXR 쪽으로 내보내려면 compatibility gateway를 같이 켭니다.
+기존 rosbridge I/O는 그대로 유지되고, gateway가 rosbridge의
+`/xlerobot/scan`과 `/xlerobot/odom`을 구독해 ZMQ `scan.<robot_id>` /
+`proprio.<robot_id>`로 변환합니다. 반대로 ZMQ `base_cmd_vel` 명령은
+rosbridge의 `/xlerobot/cmd_vel`로 다시 발행합니다.
+
+```bash
+START_ISAAC_COMPAT_GATEWAY=1 /home/pi/indoory_ros/scripts/start_pi_bridge_stack.sh
+```
+
+기본 포트는 `indory_isaac_sim`의 `homeserver_udp` 프로필과 맞춘
+`8855/8856/8857`입니다. Pi base host의 로컬 ZMQ `5555/5556`과 충돌하지
+않게 의도적으로 분리했습니다.
+
+```text
+PUB  :8855  scan.0/proprio.0 -> indory_isaac_sim clients
+PULL :8856  base_cmd_vel     <- keyboard/VR/WebXR command bridge
+REP  :8857  fleet_info/topic_list/health
+```
+
 ## Pi 실행
 
 이 Pi에서는 워크스페이스 경로에서 아래 스크립트 하나만 실행하면 됩니다. 기존 client가 있으면 중복 실행하지 않습니다.
