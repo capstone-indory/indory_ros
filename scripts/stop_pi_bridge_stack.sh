@@ -7,6 +7,8 @@ ROOT_DIR="/home/pi/indoory_ros"
 
 patterns=(
   "${ROOT_DIR}/scripts/pi_rosbridge_client.py"
+  "${ROOT_DIR}/scripts/pi_isaac_compat_gateway.py"
+  "${ROOT_DIR}/scripts/start_pi_isaac_compat_gateway.sh"
   "${ROOT_DIR}/scripts/start_pi_rosbridge_client_once.sh"
   "${ROOT_DIR}/scripts/xlerobot_base_host.py"
   "${ROOT_DIR}/scripts/start_pi_rosbridge_client.sh"

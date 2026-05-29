@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="/home/pi/indoory_ros"
 ENV_FILE="${XLEROBOT_IO_ENV:-${ROOT_DIR}/robot/xlerobot_robot_io.env}"
 HOST_PID=""
+ISAAC_COMPAT_PID=""
 
 if [ -f "${ENV_FILE}" ]; then
   set -a
@@ -32,6 +33,10 @@ cleanup() {
   if [ -n "${HOST_PID}" ] && kill -0 "${HOST_PID}" >/dev/null 2>&1; then
     kill "${HOST_PID}" >/dev/null 2>&1
     wait "${HOST_PID}" >/dev/null 2>&1
+  fi
+  if [ -n "${ISAAC_COMPAT_PID}" ] && kill -0 "${ISAAC_COMPAT_PID}" >/dev/null 2>&1; then
+    kill "${ISAAC_COMPAT_PID}" >/dev/null 2>&1
+    wait "${ISAAC_COMPAT_PID}" >/dev/null 2>&1
   fi
 }
 
@@ -73,5 +78,16 @@ if [ "${START_BASE_HOST:-1}" = "1" ]; then
     fi
   fi
 fi
+
+case "${START_ISAAC_COMPAT_GATEWAY:-0}" in
+  1|true|yes|on)
+    "${ROOT_DIR}/scripts/start_pi_isaac_compat_gateway.sh" &
+    ISAAC_COMPAT_PID="$!"
+    sleep "${ISAAC_COMPAT_STARTUP_S:-1}"
+    if ! kill -0 "${ISAAC_COMPAT_PID}" >/dev/null 2>&1; then
+      wait "${ISAAC_COMPAT_PID}"
+    fi
+    ;;
+esac
 
 "${ROOT_DIR}/scripts/start_pi_rosbridge_client_once.sh"

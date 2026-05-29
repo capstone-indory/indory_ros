@@ -27,7 +27,9 @@ Network model:
 
 Goal:
 - Subscribe to /xlerobot/cmd_vel through rosbridge and move the Feetech/ST3215
-  two-wheel base.
+  3-wheel holonomic base.
+- Subscribe to /xlerobot/teleop/joint_targets only for named/raw Feetech
+  position targets; do not change internal motor-control code.
 - Publish /xlerobot/scan from the RPLIDAR serial device through rosbridge.
 - Send RGB-D frames to the compute PC over the binary side channel.
 - Publish lightweight head camera info and IMU topics only when enabled:
@@ -58,6 +60,7 @@ Recommended env defaults:
   DEPTH_SENSOR_COLOR_JPEG_QUALITY=60
 - LIDAR_SAMPLES=360 for lower network and CPU load.
 - BASE_COMMAND_RATE_HZ=20 and BASE_FEEDBACK_RATE_HZ=20.
+- LIDAR_FRAME=laser.
 
 Compute PC:
 - Start first:
@@ -74,7 +77,7 @@ Safety:
   ros2 topic pub --rate 10 /cmd_vel_teleop geometry_msgs/msg/Twist '{linear: {x: 0.05}, angular: {z: 0.0}}'
 - Stop immediately with:
   ros2 topic pub --once /cmd_vel_teleop geometry_msgs/msg/Twist '{}'
-- If direction is wrong, edit BASE_LEFT_SIGN or BASE_RIGHT_SIGN in
+- If direction is wrong, edit BASE_LEFT_SIGN, BASE_BACK_SIGN, or BASE_RIGHT_SIGN in
   robot/xlerobot_robot_io.env.
 
 When debugging:

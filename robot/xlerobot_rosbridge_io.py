@@ -123,9 +123,10 @@ def clamp(value: float, low: float, high: float) -> float:
 
 def vector3(msg: dict[str, Any], key: str, axis: str) -> float:
     try:
-        return float(msg.get(key, {}).get(axis, 0.0))
+        value = float(msg.get(key, {}).get(axis, 0.0))
     except (TypeError, ValueError):
         return 0.0
+    return value if math.isfinite(value) else 0.0
 
 
 def extend_pythonpath_from_env() -> None:
@@ -2256,7 +2257,10 @@ class DepthSensorProcess:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="XLeRobot hardware I/O over rosbridge")
-    parser.add_argument("--rosbridge-uri", default=os.environ.get("ROSBRIDGE_URI", ""))
+    parser.add_argument(
+        "--rosbridge-uri",
+        default=os.environ.get("ROSBRIDGE_URI") or os.environ.get("ROSBRIDGE_URL", ""),
+    )
     parser.add_argument("--host", default=os.environ.get("ROSBRIDGE_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=env_int("ROSBRIDGE_PORT", 9090))
     parser.add_argument("--dry-run", action="store_true", default=env_bool("DRY_RUN", False))

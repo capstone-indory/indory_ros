@@ -45,6 +45,12 @@ ENV_OVERRIDE_NAMES=(
   CAMERA_DEVICE CAMERA_TOPIC CAMERA_INFO_TOPIC CAMERA_FRAME
   CAMERA_RATE_HZ CAMERA_JPEG_QUALITY LEROBOT_ROOT XLE_ROBOT_VENV XLE_ROBOT_CONDA_ENV
   XLE_ROBOT_CONDA_SH USE_VENV
+  START_ISAAC_COMPAT_GATEWAY ISAAC_COMPAT_BIND_HOST ISAAC_COMPAT_PUB_PORT
+  ISAAC_COMPAT_PULL_PORT ISAAC_COMPAT_REP_PORT ISAAC_COMPAT_ROBOT_ID
+  ISAAC_COMPAT_NUM_ROBOTS ISAAC_COMPAT_LOG_LEVEL ISAAC_COMPAT_SCAN_TOPIC
+  ISAAC_COMPAT_ODOM_TOPIC ISAAC_COMPAT_CMD_VEL_TOPIC ISAAC_COMPAT_JOINT_TARGET_TOPIC
+  ISAAC_COMPAT_SCAN_FRAME ISAAC_COMPAT_BASE_FRAME ISAAC_COMPAT_STARTUP_S
+  ISAAC_COMPAT_ALLOW_RAW_JOINT_TARGETS
 )
 declare -A ENV_OVERRIDES=()
 for name in "${ENV_OVERRIDE_NAMES[@]}"; do
@@ -69,6 +75,10 @@ done
 : "${USE_VENV:=true}"
 : "${ROSBRIDGE_HOST:=127.0.0.1}"
 : "${ROSBRIDGE_PORT:=9090}"
+: "${START_ISAAC_COMPAT_GATEWAY:=false}"
+if [[ -z "${ROSBRIDGE_URI:-}" && -n "${ROSBRIDGE_URL:-}" ]]; then
+  ROSBRIDGE_URI="$ROSBRIDGE_URL"
+fi
 ROSBRIDGE_WIRE_FORMAT=json
 : "${CMD_TOPIC:=/xlerobot/cmd_vel}"
 : "${JOINT_TARGET_TOPIC:=/xlerobot/teleop/joint_targets}"
@@ -156,7 +166,7 @@ fi
 : "${CAMERA_FRAME:=base_camera_optical_frame}"
 : "${CAMERA_RATE_HZ:=${CAMERA_FPS:-10}}"
 : "${CAMERA_JPEG_QUALITY:=80}"
-export XLE_ROBOT_VENV XLE_ROBOT_CONDA_ENV XLE_ROBOT_CONDA_SH LEROBOT_ROOT USE_VENV ROSBRIDGE_HOST ROSBRIDGE_PORT ROSBRIDGE_WIRE_FORMAT CMD_TOPIC JOINT_TARGET_TOPIC JOINT_STATES_TOPIC
+export XLE_ROBOT_VENV XLE_ROBOT_CONDA_ENV XLE_ROBOT_CONDA_SH LEROBOT_ROOT USE_VENV ROSBRIDGE_HOST ROSBRIDGE_PORT ROSBRIDGE_URI ROSBRIDGE_WIRE_FORMAT CMD_TOPIC JOINT_TARGET_TOPIC JOINT_STATES_TOPIC
 export LEFT_BASE_PORT BASE_PORT RIGHT_HEAD_PORT LEFT_HAND_MOTOR_IDS RIGHT_HAND_MOTOR_IDS BASE_LEFT_WHEEL_ID BASE_BACK_WHEEL_ID BASE_RIGHT_WHEEL_ID HEAD_PAN_ID HEAD_TILT_ID
 export BASE_WHEEL_RADIUS_M BASE_RADIUS_M BASE_LEFT_SIGN BASE_BACK_SIGN BASE_RIGHT_SIGN BASE_MAX_RAW_COMMAND BASE_COMMAND_RATE_HZ BASE_FEEDBACK_RATE_HZ JOINT_COMMAND_RATE_HZ JOINT_STATE_RATE_HZ BASE_WATCHDOG_TIMEOUT_S BASE_RECONNECT_DELAY_S BASE_PUBLISH_ODOM BASE_USE_FEEDBACK_ODOM BASE_DISABLE_TORQUE_ON_SHUTDOWN
 export ENABLE_BASE ENABLE_LIDAR ENABLE_DEPTH_SENSOR ENABLE_CAMERA DRY_RUN LIDAR_SERIAL
@@ -224,6 +234,11 @@ if (
     and not dry_run
 ):
     missing.append("pyrealsense2")
+if os.environ.get("START_ISAAC_COMPAT_GATEWAY", "false").lower() in ("1", "true", "yes", "on"):
+    if importlib.util.find_spec("zmq") is None:
+        missing.append("pyzmq")
+    if importlib.util.find_spec("msgpack") is None:
+        missing.append("msgpack")
 if missing:
     print("[err] missing Python modules: " + ", ".join(missing))
     print("      run: robot/setup_robot_io_pi5.sh")
@@ -246,6 +261,7 @@ echo "depth     : ${ENABLE_DEPTH_SENSOR} (${DEPTH_SENSOR_DEPTH_WIDTH}x${DEPTH_SE
 echo "depth usb : require_usb3=${DEPTH_SENSOR_REQUIRE_USB3}"
 echo "depth ros : color=${DEPTH_SENSOR_COLOR_PUBLISH_HZ}Hz depth=${DEPTH_SENSOR_DEPTH_PUBLISH_HZ}Hz"
 echo "depth bin : ${DEPTH_SENSOR_BINARY_ENABLE} (${DEPTH_SENSOR_BINARY_HOST:-unset}:${DEPTH_SENSOR_BINARY_PORT}, image=${DEPTH_SENSOR_BINARY_COLOR_MODE}, depth=${DEPTH_SENSOR_BINARY_DEPTH_FORMAT}, fps=${DEPTH_SENSOR_BINARY_FPS}, rosbridge_images=${DEPTH_SENSOR_ROSBRIDGE_IMAGE_ENABLE})"
+echo "isaac zmq : ${START_ISAAC_COMPAT_GATEWAY} (${ISAAC_COMPAT_BIND_HOST:-127.0.0.1}:${ISAAC_COMPAT_PUB_PORT:-8855}/${ISAAC_COMPAT_PULL_PORT:-8856}/${ISAAC_COMPAT_REP_PORT:-8857}, raw_joints=${ISAAC_COMPAT_ALLOW_RAW_JOINT_TARGETS:-false})"
 echo "depth rtsp: ${DEPTH_SENSOR_RTSP_ENABLE} (${DEPTH_SENSOR_RTSP_URL:-unset}, fps=${DEPTH_SENSOR_RTSP_FPS}, bitrate=${DEPTH_SENSOR_RTSP_BITRATE_KBPS}kbps)"
 echo "camera    : ${ENABLE_CAMERA} (compressed only)"
 if [[ "$ENABLE_CAMERA" == "true" || "$ENABLE_CAMERA" == "1" ]]; then
@@ -256,4 +272,35 @@ fi
 echo "dry run   : ${DRY_RUN}"
 echo "============================================================"
 
-exec python3 robot/xlerobot_rosbridge_io.py "$@"
+case "${START_ISAAC_COMPAT_GATEWAY,,}" in
+  1|true|yes|on)
+    ISAAC_COMPAT_PID=""
+    ROBOT_IO_PID=""
+    cleanup() {
+      set +e
+      if [[ -n "$ROBOT_IO_PID" ]] && kill -0 "$ROBOT_IO_PID" >/dev/null 2>&1; then
+        kill "$ROBOT_IO_PID" >/dev/null 2>&1
+      fi
+      if [[ -n "$ISAAC_COMPAT_PID" ]] && kill -0 "$ISAAC_COMPAT_PID" >/dev/null 2>&1; then
+        kill "$ISAAC_COMPAT_PID" >/dev/null 2>&1
+      fi
+      wait "$ROBOT_IO_PID" >/dev/null 2>&1 || true
+      wait "$ISAAC_COMPAT_PID" >/dev/null 2>&1 || true
+    }
+    trap cleanup EXIT INT TERM
+
+    INDOORY_ROS_ROOT="$SCRIPT_DIR" "${SCRIPT_DIR}/scripts/start_pi_isaac_compat_gateway.sh" &
+    ISAAC_COMPAT_PID="$!"
+    sleep "${ISAAC_COMPAT_STARTUP_S:-1}"
+    if ! kill -0 "$ISAAC_COMPAT_PID" >/dev/null 2>&1; then
+      wait "$ISAAC_COMPAT_PID"
+    fi
+
+    python3 robot/xlerobot_rosbridge_io.py "$@" &
+    ROBOT_IO_PID="$!"
+    wait "$ROBOT_IO_PID"
+    ;;
+  *)
+    exec python3 robot/xlerobot_rosbridge_io.py "$@"
+    ;;
+esac

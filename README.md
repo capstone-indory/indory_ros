@@ -46,6 +46,7 @@ Pi에는 ROS 2가 없어도 됩니다.
 - `scripts/safe_stop_xlerobot.sh`: base 정지 명령 송신.
 - `scripts/watch_xlerobot_observations.sh`: 로컬 ZMQ 관측 확인.
 - `src/indoory_xlerobot_bridge`: ROS 2가 있는 환경에서 쓸 수 있는 legacy ZMQ bridge 패키지.
+- `isaac_sim_zmq_bridge`: `indory_isaac_sim` 서버의 ZMQ client contract(`5555/5556/5557`)를 ROS 2 토픽으로 연결하는 추가 노드.
 
 ## 현재 확인된 Pi 상태
 
@@ -70,9 +71,91 @@ ros2 launch rosbridge_server rosbridge_websocket_launch.xml port:=9090
 
 Nav2/SLAM/Foxglove도 Compute PC에서 실행합니다. Foxglove는 Compute PC의 ROS 그래프 또는 rosbridge에 연결하면 됩니다.
 
+## Isaac Sim 서버/client 노드
+
+`capstone-indory/indory_isaac_sim` 서버는 Isaac Sim을 계속 켜 둔 채 client가 ZMQ로 붙는 구조입니다. 새 ROS 2 노드는 그 client contract를 그대로 씁니다.
+
+```text
+[Isaac Sim server]
+PUB :5555 sensor streams -> ROS 2 node subscribes
+PULL :5556 commands      <- ROS 2 node pushes xlerobot_v1/v1.1 commands
+REP :5557 RPC           <-> ROS 2 node checks fleet_info/health
+```
+
+이 노드는 ROS 2가 있는 Pi 이미지나 Compute PC에서 실행합니다. 기존 `rosbridge` 방식 Pi 런타임은 그대로 유지됩니다.
+
+ROS 2 환경에서 실행:
+
+```bash
+cd /home/pi/indoory_ros
+colcon build --symlink-install
+source install/setup.bash
+ros2 launch indoory_xlerobot_bridge isaac_bridge.launch.py sim_host:=<isaac-host-ip> robot_id:=0
+```
+
+기본 토픽:
+
+- subscribe: `/xlerobot/cmd_vel`, `/xlerobot/teleop/joint_targets`
+- publish: `/xlerobot/odom`, `/xlerobot/joint_states`, `/xlerobot/scan`, `/xlerobot/scan_mid`
+- publish camera streams: `/xlerobot/camera/front/image/compressed`, `/xlerobot/camera/wrist/image/compressed`, `/xlerobot/camera/wrist_left/image/compressed`
+- publish status: `/xlerobot/isaac/status`
+
+`command_schema:=auto`가 기본값이라 시작 시 RPC `fleet_info`로 `xlerobot_v1`/`xlerobot_v1.1`을 맞춥니다. Isaac 서버가 VR mode로 떠 있으면 v1.1 metadata(`source_id`, `source_role`, `priority`, `lease_ms`)를 함께 보냅니다.
+
+### Pi hardware -> indory_isaac_sim client compatibility
+
+라즈베리파이에서 ROS 2 없이 실제 하드웨어 스캔을 `indory_isaac_sim`
+클라이언트/WebXR 쪽으로 내보내려면 compatibility gateway를 같이 켭니다.
+기존 rosbridge I/O는 그대로 유지되고, gateway가 rosbridge의
+`/xlerobot/scan`과 `/xlerobot/odom`을 구독해 ZMQ `scan.<robot_id>` /
+`proprio.<robot_id>`로 변환합니다. 반대로 ZMQ `base_cmd_vel` 명령은
+rosbridge의 `/xlerobot/cmd_vel`로 다시 발행합니다.
+
+```bash
+START_ISAAC_COMPAT_GATEWAY=1 /home/pi/indoory_ros/scripts/start_pi_bridge_stack.sh
+```
+
+기본 포트는 `indory_isaac_sim`의 `homeserver_udp` 프로필과 맞춘
+`8855/8856/8857`입니다. Pi base host의 로컬 ZMQ `5555/5556`과 충돌하지
+않게 의도적으로 분리했습니다.
+기본 bind host는 안전을 위해 `127.0.0.1`입니다. 다른 장비에서 직접
+붙어야 할 때만 `ISAAC_COMPAT_BIND_HOST=0.0.0.0`을 명시하고, Tailscale
+또는 방화벽으로 접근 범위를 제한하세요. Canonical `arm_joint_pos_target`
+은 rad/m 단위라 hardware raw tick topic으로 전달하지 않습니다. 정말 raw
+Feetech tick 명령을 보낼 때만 `ISAAC_COMPAT_ALLOW_RAW_JOINT_TARGETS=true`
+와 `arm_joint_pos_target_units=feetech_ticks`를 같이 사용합니다.
+
+```text
+PUB  :8855  scan.0/proprio.0 -> indory_isaac_sim clients
+PULL :8856  base_cmd_vel     <- keyboard/VR/WebXR command bridge
+REP  :8857  fleet_info/topic_list/health
+```
+
 ## Pi 실행
 
 이 Pi에서는 워크스페이스 경로에서 아래 스크립트 하나만 실행하면 됩니다. 기존 client가 있으면 중복 실행하지 않습니다.
+
+## gz-nav-sim 통신 계약
+
+`gz-nav-sim` hardware mode와 이 repo의 Pi runtime은 아래 계약만 공유합니다.
+Pi는 ROS 2, Nav2, SLAM, Foxglove, 관제 web/backend/frontend를 실행하지 않고,
+compute PC의 rosbridge websocket에 붙는 lightweight robot I/O만 담당합니다.
+
+- input: `/xlerobot/cmd_vel`, `/xlerobot/teleop/joint_targets`
+- output: `/xlerobot/io_status`, `/xlerobot/joint_states`, `/xlerobot/scan`
+- RGB-D/IMU: `/xlerobot/head_camera/color/image`,
+  `/xlerobot/head_camera/depth/image`, `/xlerobot/head_camera/imu`
+- video side channel: RTSP/H.264 or binary RGB-D. rosbridge JSON으로 bulk
+  image/video를 밀지 않습니다.
+- base: local 3-wheel holonomic Feetech/ST3215 contract. 2-wheel/mecanum
+  upstream examples are not active unless explicit config says otherwise.
+
+`start_rosbridge_client.sh`와 `run_xlerobot_rosbridge_io.sh`는
+`ROSBRIDGE_HOST`/`ROSBRIDGE_PORT` 또는 `ROSBRIDGE_URI`를 우선 사용합니다.
+고정 Tailscale IP에 의존하지 않습니다.
+
+Pi가 꺼져 있어 `ssh pi@lekiwi`가 실패하면 deployment/hardware smoke는
+`blocked-by-pi-power`로 남기고, local docs/tests/PR 작업을 먼저 진행합니다.
 
 ```bash
 cd /home/pi/indoory_ros
