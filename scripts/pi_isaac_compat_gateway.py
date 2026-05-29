@@ -40,6 +40,9 @@ from pi_rosbridge_client import SimpleWebSocket, WebSocketClosed  # noqa: E402
 
 SCHEMA_VERSION = "xlerobot_v1"
 SCHEMA_VERSION_V11 = "xlerobot_v1.1"
+LEGACY_SOURCE_ID = "<legacy>"
+DEFAULT_COMMAND_SOURCE_LEASE_MS = 500
+SAFETY_SOURCE_PRIORITY = 100
 JOINT_POS_ORDER = [
     "Rotation",
     "Pitch",
@@ -103,6 +106,28 @@ def _float_list(values: Any, width: int, default: float = 0.0) -> list[float]:
     if len(out) < width:
         out.extend([default] * (width - len(out)))
     return out
+
+
+def _boolish(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.lower()
+        if lowered in ("1", "true", "yes", "on"):
+            return True
+        if lowered in ("0", "false", "no", "off"):
+            return False
+    return default
+
+
+def _robot_id(value: Any, default: int = 0) -> int | None:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    if parsed < 0 or parsed >= 16:
+        return None
+    return parsed
 
 
 def _quat_yaw(q: dict[str, Any]) -> float:
@@ -215,6 +240,19 @@ class IsaacCompatGateway:
         self.context = zmq.Context.instance()
         self.ws: SimpleWebSocket | None = None
         self.ws_lock = threading.Lock()
+        self.command_lock = threading.Lock()
+        self.estop_enabled = False
+        self.estop_reason: str | None = None
+        self.estop_source_id: str | None = None
+        self.active_source_id: str | None = None
+        self.active_source_role: str | None = None
+        self.active_priority: int | None = None
+        self.lease_until_mono: float | None = None
+        self.last_rejected_reason: str | None = None
+        self.last_rejected_source_id: str | None = None
+        self.last_accepted_reason: str | None = None
+        self.last_command_schema: str | None = None
+        self.last_command_frame: str | None = None
         self.last_scan_ns: int | None = None
         self.last_proprio_ns: int | None = None
         self.last_command_ns: int | None = None
@@ -351,13 +389,35 @@ class IsaacCompatGateway:
                 continue
             if not isinstance(command, dict):
                 continue
-            if int(command.get("robot_id", 0)) != self.args.robot_id:
+            rid = _robot_id(command.get("robot_id", 0))
+            if rid is None:
+                self._reject_command("invalid_robot_id", command.get("source_id"))
+                continue
+            if rid != self.args.robot_id:
                 continue
             self._forward_command(command)
 
     def _forward_command(self, command: dict[str, Any]) -> None:
         base = command.get("base_cmd_vel")
+        if isinstance(base, list) and len(base) >= 3 and str(command.get("frame") or "body") != "body":
+            self._reject_command("unsupported_base_frame", command.get("source_id"))
+            return
+        joints = command.get("arm_joint_pos_target")
+        if isinstance(joints, list) and joints:
+            if not self.args.allow_raw_joint_targets:
+                self._reject_command("arm_joint_pos_target_requires_explicit_raw_mode", command.get("source_id"))
+                return
+            if command.get("arm_joint_pos_target_units") != "feetech_ticks":
+                self._reject_command("arm_joint_pos_target_units_must_be_feetech_ticks", command.get("source_id"))
+                return
+
+        accepted, reason = self._consider_command(command)
+        if not accepted:
+            self._reject_command(reason, command.get("source_id"))
+            return
+
         if isinstance(base, list) and len(base) >= 3:
+            frame = str(command.get("frame") or "body")
             vx, vy, wz = _float_list(base, 3)
             twist = {
                 "linear": {"x": vx, "y": vy, "z": 0.0},
@@ -365,19 +425,78 @@ class IsaacCompatGateway:
             }
             self._rosbridge_publish(self.args.cmd_vel_topic, twist)
             self.last_command_ns = time.time_ns()
+            self.last_command_frame = frame
 
-        joints = command.get("arm_joint_pos_target")
         if isinstance(joints, list) and joints:
             self._rosbridge_publish(
                 self.args.joint_target_topic,
                 {"data": _float_list(joints, len(JOINT_POS_ORDER))},
             )
+            self.last_command_ns = time.time_ns()
 
     def _rosbridge_publish(self, topic: str, msg: dict[str, Any]) -> None:
         with self.ws_lock:
             if self.ws is None:
                 return
             self.ws.send_json({"op": "publish", "topic": topic, "msg": msg})
+
+    def _consider_command(self, command: dict[str, Any]) -> tuple[bool, str]:
+        now_mono = time.monotonic()
+        source_id, source_role, priority, lease_ms, source_aware = self._source_metadata(command)
+        with self.command_lock:
+            if self.estop_enabled:
+                return False, "estop_enabled"
+            if self.lease_until_mono is not None and self.lease_until_mono <= now_mono:
+                self.active_source_id = None
+                self.active_source_role = None
+                self.active_priority = None
+                self.lease_until_mono = None
+            if self.active_source_id is not None and source_id != self.active_source_id:
+                active_priority = self.active_priority or 0
+                if priority < active_priority:
+                    return False, "lower_priority_active_lease"
+                if priority == active_priority:
+                    return False, "same_priority_active_lease"
+            if source_aware:
+                self.active_source_id = source_id
+                self.active_source_role = source_role
+                self.active_priority = priority
+                self.lease_until_mono = now_mono + lease_ms / 1000.0
+            self.last_rejected_reason = None
+            self.last_rejected_source_id = None
+            self.last_accepted_reason = "accepted"
+            self.last_command_schema = str(command.get("schema") or "")
+            return True, "accepted"
+
+    def _source_metadata(self, command: dict[str, Any]) -> tuple[str, str | None, int, int, bool]:
+        raw_source_id = command.get("source_id")
+        source_aware = isinstance(raw_source_id, str) and bool(raw_source_id)
+        source_id = raw_source_id if source_aware else LEGACY_SOURCE_ID
+        source_role = command.get("source_role") if source_aware else None
+        if not isinstance(source_role, str):
+            source_role = None
+        priority = command.get("priority", 0) if source_aware else 0
+        if not isinstance(priority, int) or isinstance(priority, bool):
+            priority = 0
+        if source_role == "safety":
+            priority = max(priority, SAFETY_SOURCE_PRIORITY)
+        lease_ms = command.get("lease_ms", DEFAULT_COMMAND_SOURCE_LEASE_MS) if source_aware else 0
+        if not isinstance(lease_ms, int) or isinstance(lease_ms, bool):
+            lease_ms = DEFAULT_COMMAND_SOURCE_LEASE_MS
+        lease_ms = max(1, min(60_000, int(lease_ms)))
+        return source_id, source_role, int(priority), lease_ms, source_aware
+
+    def _reject_command(self, reason: str, source_id: Any = None) -> None:
+        with self.command_lock:
+            self.last_rejected_reason = reason
+            self.last_rejected_source_id = str(source_id) if isinstance(source_id, str) else None
+        logging.warning("Dropped ZMQ command: %s", reason)
+
+    def _zero_base(self) -> None:
+        self._rosbridge_publish(
+            self.args.cmd_vel_topic,
+            {"linear": {"x": 0.0, "y": 0.0, "z": 0.0}, "angular": {"x": 0.0, "y": 0.0, "z": 0.0}},
+        )
 
     def _rpc_loop(self) -> None:
         poller = zmq.Poller()
@@ -435,8 +554,30 @@ class IsaacCompatGateway:
                     "scan_age_ms": self._age_ms(now, self.last_scan_ns),
                     "proprio_age_ms": self._age_ms(now, self.last_proprio_ns),
                     "command_age_ms": self._age_ms(now, self.last_command_ns),
+                    "estop": self.estop_enabled,
                 },
             )
+        if op == "command_status":
+            return self._pack_rpc_reply(True, **self._command_status())
+        if op == "set_estop":
+            rid = _robot_id(request.get("robot_id", self.args.robot_id))
+            if rid is None or rid != self.args.robot_id:
+                return self._pack_rpc_reply(False, error="invalid robot_id")
+            enabled = _boolish(request.get("enabled", request.get("estop", True)), True)
+            source_id = request.get("source_id")
+            reason = request.get("reason")
+            with self.command_lock:
+                self.estop_enabled = enabled
+                self.estop_reason = str(reason) if isinstance(reason, str) else None
+                self.estop_source_id = str(source_id) if isinstance(source_id, str) else None
+                if enabled:
+                    self.active_source_id = None
+                    self.active_source_role = None
+                    self.active_priority = None
+                    self.lease_until_mono = None
+            if enabled:
+                self._zero_base()
+            return self._pack_rpc_reply(True, enabled=enabled, estop=enabled)
         if op == "stream_stats":
             return self._pack_rpc_reply(
                 True,
@@ -453,6 +594,38 @@ class IsaacCompatGateway:
     def _topics(self) -> list[str]:
         rid = int(self.args.robot_id)
         return [f"scan.{rid}", f"proprio.{rid}"]
+
+    def _command_status(self) -> dict[str, Any]:
+        now_mono = time.monotonic()
+        now_ns = time.time_ns()
+        with self.command_lock:
+            if self.lease_until_mono is not None and self.lease_until_mono <= now_mono:
+                self.active_source_id = None
+                self.active_source_role = None
+                self.active_priority = None
+                self.lease_until_mono = None
+            remaining_ms = (
+                max(0.0, (self.lease_until_mono - now_mono) * 1000.0)
+                if self.lease_until_mono is not None
+                else None
+            )
+            return {
+                "robot_id": int(self.args.robot_id),
+                "estop": bool(self.estop_enabled),
+                "estop_reason": self.estop_reason,
+                "estop_source_id": self.estop_source_id,
+                "active_source_id": self.active_source_id,
+                "active_source_role": self.active_source_role,
+                "active_priority": self.active_priority,
+                "source_lease_remaining_ms": round(remaining_ms, 3) if remaining_ms is not None else None,
+                "last_rejected_source_id": self.last_rejected_source_id,
+                "last_rejected_reason": self.last_rejected_reason,
+                "last_accepted_reason": self.last_accepted_reason,
+                "last_command_schema": self.last_command_schema,
+                "last_command_frame": self.last_command_frame,
+                "last_command_age_ms": self._age_ms(now_ns, self.last_command_ns),
+                "raw_joint_targets_enabled": bool(self.args.allow_raw_joint_targets),
+            }
 
     @staticmethod
     def _age_ms(now_ns: int, stamp_ns: int | None) -> float | None:
@@ -477,7 +650,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--reconnect-s", type=float, default=2.0)
     parser.add_argument("--connect-timeout-s", type=float, default=5.0)
     parser.add_argument("--read-timeout-s", type=float, default=5.0)
-    parser.add_argument("--bind-host", default="0.0.0.0")
+    parser.add_argument("--bind-host", default="127.0.0.1")
     parser.add_argument("--pub-port", type=int, default=8855)
     parser.add_argument("--pull-port", type=int, default=8856)
     parser.add_argument("--rep-port", type=int, default=8857)
@@ -491,6 +664,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--joint-target-topic", default="/xlerobot/teleop/joint_targets")
     parser.add_argument("--scan-frame", default="laser")
     parser.add_argument("--base-frame", default="base_link")
+    parser.add_argument("--allow-raw-joint-targets", action="store_true")
     parser.add_argument("--log-level", default="INFO")
     return parser.parse_args()
 

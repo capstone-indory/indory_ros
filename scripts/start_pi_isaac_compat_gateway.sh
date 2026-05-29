@@ -34,9 +34,18 @@ if [ -z "${ROSBRIDGE_URL:-}" ]; then
   fi
 fi
 
-exec python "${ROOT_DIR}/scripts/pi_isaac_compat_gateway.py" \
+: "${ISAAC_COMPAT_PYTHON:=python}"
+
+EXTRA_ARGS=()
+case "${ISAAC_COMPAT_ALLOW_RAW_JOINT_TARGETS:-false}" in
+  1|true|yes|on)
+    EXTRA_ARGS+=(--allow-raw-joint-targets)
+    ;;
+esac
+
+exec "${ISAAC_COMPAT_PYTHON}" "${ROOT_DIR}/scripts/pi_isaac_compat_gateway.py" \
   --rosbridge-url "${ROSBRIDGE_URL}" \
-  --bind-host "${ISAAC_COMPAT_BIND_HOST:-0.0.0.0}" \
+  --bind-host "${ISAAC_COMPAT_BIND_HOST:-127.0.0.1}" \
   --pub-port "${ISAAC_COMPAT_PUB_PORT:-8855}" \
   --pull-port "${ISAAC_COMPAT_PULL_PORT:-8856}" \
   --rep-port "${ISAAC_COMPAT_REP_PORT:-8857}" \
@@ -48,4 +57,5 @@ exec python "${ROOT_DIR}/scripts/pi_isaac_compat_gateway.py" \
   --joint-target-topic "${ISAAC_COMPAT_JOINT_TARGET_TOPIC:-${JOINT_TARGET_TOPIC:-/xlerobot/teleop/joint_targets}}" \
   --scan-frame "${ISAAC_COMPAT_SCAN_FRAME:-${LIDAR_FRAME:-laser}}" \
   --base-frame "${ISAAC_COMPAT_BASE_FRAME:-${BASE_FRAME:-base_link}}" \
-  --log-level "${ISAAC_COMPAT_LOG_LEVEL:-${LOG_LEVEL:-INFO}}"
+  --log-level "${ISAAC_COMPAT_LOG_LEVEL:-${LOG_LEVEL:-INFO}}" \
+  "${EXTRA_ARGS[@]}"

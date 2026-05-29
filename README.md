@@ -118,6 +118,12 @@ START_ISAAC_COMPAT_GATEWAY=1 /home/pi/indoory_ros/scripts/start_pi_bridge_stack.
 기본 포트는 `indory_isaac_sim`의 `homeserver_udp` 프로필과 맞춘
 `8855/8856/8857`입니다. Pi base host의 로컬 ZMQ `5555/5556`과 충돌하지
 않게 의도적으로 분리했습니다.
+기본 bind host는 안전을 위해 `127.0.0.1`입니다. 다른 장비에서 직접
+붙어야 할 때만 `ISAAC_COMPAT_BIND_HOST=0.0.0.0`을 명시하고, Tailscale
+또는 방화벽으로 접근 범위를 제한하세요. Canonical `arm_joint_pos_target`
+은 rad/m 단위라 hardware raw tick topic으로 전달하지 않습니다. 정말 raw
+Feetech tick 명령을 보낼 때만 `ISAAC_COMPAT_ALLOW_RAW_JOINT_TARGETS=true`
+와 `arm_joint_pos_target_units=feetech_ticks`를 같이 사용합니다.
 
 ```text
 PUB  :8855  scan.0/proprio.0 -> indory_isaac_sim clients
