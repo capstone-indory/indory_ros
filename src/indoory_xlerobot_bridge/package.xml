@@ -2,7 +2,7 @@
 <package format="3">
   <name>indoory_xlerobot_bridge</name>
   <version>0.1.0</version>
-  <description>ROS 2 bridge for controlling xLeRobot/LeKiwi through cmd_vel and ZMQ.</description>
+  <description>ROS 2 bridges for xLeRobot/LeKiwi hardware and indoory_isaac_sim ZMQ clients.</description>
   <maintainer email="pi@localhost">pi</maintainer>
   <license>Apache-2.0</license>
 
@@ -13,8 +13,11 @@
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>python3-msgpack</exec_depend>
+  <exec_depend>python3-zmq</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
 
   <export>

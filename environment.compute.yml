@@ -11,3 +11,5 @@ dependencies:
   - ros-humble-foxglove-bridge
   - colcon-common-extensions
   - rosdep
+  - pyzmq
+  - msgpack-python

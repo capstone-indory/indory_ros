@@ -13,7 +13,7 @@ setup(
         ("share/" + package_name + "/launch", glob("launch/*.launch.py")),
         ("share/" + package_name + "/config", glob("config/*.yaml")),
     ],
-    install_requires=["setuptools", "pyzmq"],
+    install_requires=["setuptools", "pyzmq", "msgpack"],
     zip_safe=True,
     maintainer="pi",
     maintainer_email="pi@localhost",
@@ -22,6 +22,7 @@ setup(
     entry_points={
         "console_scripts": [
             "cmd_vel_zmq_bridge = indoory_xlerobot_bridge.cmd_vel_zmq_bridge:main",
+            "isaac_sim_zmq_bridge = indoory_xlerobot_bridge.isaac_sim_zmq_bridge:main",
         ],
     },
 )
